@@ -214,7 +214,8 @@ define m-c-flags
 endef
 
 define filter-c-flags
-  $(filter-out -std=gnu++17 -std=gnu++14 -std=gnu99 -fno-rtti \
+  $(filter-out -O0 -O1 -O2 -Os \
+    -std=gnu++17 -std=gnu++14 -std=gnu99 -fno-rtti \
     -enable-trivial-auto-var-init-zero-knowing-it-will-be-removed-from-clang \
     -ftrivial-auto-var-init=zero,
     $(patsubst  -W%,, $1))
@@ -260,7 +261,7 @@ $(MESON_GEN_FILES_TARGET): $(sort $(shell find -L $(MESA3D_TOP) -not -path '*/\.
 		"needs_exe_wrapper = true\n"                                                                                      \
 		"skip_sanity_check = true\n"                                                                                      \
 		"[binaries]\n"                                                                                                    \
-		"ar = '$(AOSP_ABSOLUTE_PATH)/$($($(M_TARGET_PREFIX))TARGET_AR)'\n"                                                \
+		"ar = '$(AOSP_ABSOLUTE_PATH)/$($(M_TARGET_PREFIX)TARGET_AR)'\n"                                                   \
 		"c = [$(foreach arg,$(PRIVATE_CC),'$(subst prebuilts/,$(AOSP_ABSOLUTE_PATH)/prebuilts/,$(arg))',)'']\n"           \
 		"cpp = [$(foreach arg,$(PRIVATE_CXX),'$(subst prebuilts/,$(AOSP_ABSOLUTE_PATH)/prebuilts/,$(arg))',)'']\n"        \
 		"rust = ['rustc', '--target', '$(PRIVATE_TARGET_TRIPLE)', '-C', 'panic=abort', '-C', 'link-args=-target $(PRIVATE_TARGET_TRIPLE) -lc']\n"          \
