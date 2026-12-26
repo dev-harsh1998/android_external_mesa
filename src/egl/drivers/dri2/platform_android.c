@@ -31,6 +31,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include "util/libdrm.h"
@@ -54,18 +55,27 @@
 
 static struct dri_image *
 droid_create_image_from_buffer_info(
-   struct dri2_egl_display *dri2_dpy, int width, int height,
+   struct dri2_egl_display *dri2_dpy, const struct ANativeWindowBuffer *buf,
    struct u_gralloc_buffer_basic_info *buf_info,
    struct u_gralloc_buffer_color_info *color_info, void *priv)
 {
    unsigned error;
+   uint32_t flags = 0;
+
+#if ANDROID_API_LEVEL >= 33
+   /* EGLImages can come from AHardwareBuffers allocated outside EGL, even
+    * when the display doesn't advertise EGL_KHR_mutable_render_buffer.
+    */
+   if (buf->usage & AHARDWAREBUFFER_USAGE_FRONT_BUFFER)
+      flags |= __DRI_IMAGE_FRONT_RENDERING_FLAG;
+#endif
 
    return dri2_from_dma_bufs(
-      dri2_dpy->dri_screen_render_gpu, width, height, buf_info->drm_fourcc,
-      buf_info->modifier, buf_info->fds, buf_info->num_planes,
+      dri2_dpy->dri_screen_render_gpu, buf->width, buf->height,
+      buf_info->drm_fourcc, buf_info->modifier, buf_info->fds, buf_info->num_planes,
       buf_info->strides, buf_info->offsets, color_info->yuv_color_space,
       color_info->sample_range, color_info->horizontal_siting,
-      color_info->vertical_siting, 0, &error, priv);
+      color_info->vertical_siting, flags, &error, priv);
 }
 
 static struct dri_image *
@@ -91,8 +101,8 @@ droid_create_image_from_native_buffer(_EGLDisplay *disp,
                                        &color_info))
       return NULL;
 
-   img = droid_create_image_from_buffer_info(dri2_dpy, buf->width, buf->height,
-                                             &buf_info, &color_info, priv);
+   img = droid_create_image_from_buffer_info(dri2_dpy, buf, &buf_info,
+                                             &color_info, priv);
 
    if (!img) {
       /* If dri driver is gallium virgl, real modifier info queried back from
@@ -102,8 +112,8 @@ droid_create_image_from_native_buffer(_EGLDisplay *disp,
        * modifier info as a last resort.
        */
       buf_info.modifier = DRM_FORMAT_MOD_INVALID;
-      img = droid_create_image_from_buffer_info(
-         dri2_dpy, buf->width, buf->height, &buf_info, &color_info, priv);
+      img = droid_create_image_from_buffer_info(dri2_dpy, buf, &buf_info,
+                                                &color_info, priv);
    }
 
    return img;
@@ -256,8 +266,8 @@ droid_set_shared_buffer_mode(_EGLDisplay *disp, _EGLSurface *surf, bool mode)
 
    if (ANativeWindow_setUsage(window, dri2_surf->gralloc_usage)) {
       _eglLog(_EGL_WARNING,
-              "failed ANativeWindow_setUsage(window=%p, usage=%u)", window,
-              dri2_surf->gralloc_usage);
+              "failed ANativeWindow_setUsage(window=%p, usage=%" PRIu64 ")",
+              window, dri2_surf->gralloc_usage);
       return false;
    }
 

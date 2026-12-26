@@ -668,6 +668,7 @@ enum __DRIFixedRateCompression {
  */
 #define __DRI_IMAGE_PROTECTED_CONTENT_FLAG 0x00000001
 #define __DRI_IMAGE_PRIME_LINEAR_BUFFER    0x00000002
+#define __DRI_IMAGE_FRONT_RENDERING_FLAG   0x00000004
 
 /**
  * queryDmaBufFormatModifierAttribs attributes

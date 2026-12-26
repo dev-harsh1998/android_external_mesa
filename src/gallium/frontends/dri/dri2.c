@@ -1436,6 +1436,8 @@ dri2_from_dma_bufs(struct dri_screen *screen,
       flags |= PIPE_BIND_PROTECTED;
    if (dri_flags & __DRI_IMAGE_PRIME_LINEAR_BUFFER)
       flags |= PIPE_BIND_PRIME_BLIT_DST;
+   if (dri_flags & __DRI_IMAGE_FRONT_RENDERING_FLAG)
+      flags |= PIPE_BIND_USE_FRONT_RENDERING;
 
    const int expected_num_fds = dri2_get_modifier_num_planes(screen, modifier, fourcc);
    if (!map || expected_num_fds == 0) {
