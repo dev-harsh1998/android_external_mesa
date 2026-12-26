@@ -525,6 +525,14 @@ fd_batch_resource_write(struct fd_batch *batch, struct fd_resource *rsc)
    if (track->write_batch == batch)
       return;
 
+   /* Submit front-buffer writes at flush even with explicit sync. There
+    * may be no subsequent swap or fence export to drain the queue.
+    * Dependency tracking can flush a batch before the draw is retried.
+    */
+   if (unlikely(rsc->b.b.bind & PIPE_BIND_USE_FRONT_RENDERING) &&
+       !batch->flushed)
+      fd_submit_set_no_defer(batch->submit);
+
    if (rsc->stencil)
       fd_batch_resource_write(batch, rsc->stencil);
 

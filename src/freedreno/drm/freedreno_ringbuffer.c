@@ -18,6 +18,7 @@ fd_submit_new(struct fd_pipe *pipe)
    struct fd_submit *submit = pipe->funcs->submit_new(pipe);
    submit->refcnt = 1;
    submit->no_merge = false;
+   submit->no_defer = false;
    submit->pipe = fd_pipe_ref(pipe);
    submit->dev = fd_device_ref(pipe->dev);
    return submit;
@@ -52,6 +53,12 @@ void
 fd_submit_set_no_merge(struct fd_submit *submit)
 {
    submit->no_merge = true;
+}
+
+void
+fd_submit_set_no_defer(struct fd_submit *submit)
+{
+   submit->no_defer = true;
 }
 
 struct fd_fence *

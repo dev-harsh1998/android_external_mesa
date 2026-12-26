@@ -79,6 +79,11 @@ struct fd_submit * fd_submit_ref(struct fd_submit *submit);
  */
 void fd_submit_set_no_merge(struct fd_submit *submit);
 
+/* Allow preceding work to merge, but enqueue the group at this flush
+ * without waiting for the submit worker or GPU completion.
+ */
+void fd_submit_set_no_defer(struct fd_submit *submit);
+
 /* Allocate a new rb from the submit. */
 struct fd_ringbuffer *fd_submit_new_ringbuffer(struct fd_submit *submit,
                                                uint32_t size,

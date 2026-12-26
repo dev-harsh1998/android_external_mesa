@@ -310,6 +310,9 @@ should_defer(struct fd_submit *submit)
 {
    struct fd_submit_sp *fd_submit = to_fd_submit_sp(submit);
 
+   if (submit->no_defer)
+      return false;
+
    /* if too many bo's, it may not be worth the CPU cost of submit merging: */
    if (fd_submit->nr_bos > 30)
       return false;
