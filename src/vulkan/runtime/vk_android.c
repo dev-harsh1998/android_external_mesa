@@ -1180,6 +1180,14 @@ finish:
     */
    p->formatFeatures |= VK_FORMAT_FEATURE_2_MIDPOINT_CHROMA_SAMPLES_BIT_KHR;
 
+   /* Per VK_ANDROID_external_format_resolve, resolvable external formats
+    * support color attachment usage even when format_resolve is not chained.
+    */
+   if (device->enabled_extensions.ANDROID_external_format_resolve &&
+       p->format == VK_FORMAT_UNDEFINED) {
+      p->formatFeatures |= VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT;
+   }
+
    return VK_SUCCESS;
 }
 
