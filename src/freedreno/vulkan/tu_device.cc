@@ -423,6 +423,7 @@ get_device_extensions(const struct tu_physical_device *device,
 
       /* For Graphics Flight Recorder (GFR) */
       .AMD_buffer_marker = true,
+      .ANDROID_external_format_resolve = has_gralloc,
       .ANDROID_external_memory_android_hardware_buffer = has_gralloc,
       .ANDROID_native_buffer = has_gralloc,
       .ARM_rasterization_order_attachment_access = true,
@@ -961,6 +962,10 @@ tu_get_features(struct tu_physical_device *pdevice,
 
    /* QCOM_multiview_per_view_render_areas */
    features->multiviewPerViewRenderAreas = true;
+
+   /* VK_ANDROID_external_format_resolve */
+   features->externalFormatResolve =
+      pdevice->vk.supported_extensions.ANDROID_external_format_resolve;
 
 #ifdef TU_USE_WSI_PLATFORM
    /* VK_EXT_present_timing */
@@ -1667,6 +1672,11 @@ tu_get_properties(struct tu_physical_device *pdevice,
 
    /* VK_ANDROID_native_buffer */
    props->sharedImage = vk_android_get_front_buffer_usage() != 0;
+
+   /* VK_ANDROID_external_format_resolve */
+   props->nullColorAttachmentWithExternalFormatResolve = VK_FALSE;
+   props->externalFormatResolveChromaOffsetX = VK_CHROMA_LOCATION_MIDPOINT;
+   props->externalFormatResolveChromaOffsetY = VK_CHROMA_LOCATION_MIDPOINT;
 
    /* VALVE_buffer_device_address_allocation_alignment */
    /* The limit is determined by kgsl, but there's not much point in exposing

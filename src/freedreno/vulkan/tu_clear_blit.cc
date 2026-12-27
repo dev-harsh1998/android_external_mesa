@@ -8,6 +8,7 @@
 
 #include "tu_clear_blit.h"
 
+#include "vk_format.h"
 #include "nir/nir_builder.h"
 #include "util/format_r11g11b10f.h"
 #include "util/format_rgb9e5.h"
@@ -4186,6 +4187,127 @@ resolve_sysmem(struct tu_cmd_buffer *cmd,
 }
 
 template <chip CHIP>
+static void
+resolve_external_format_sysmem(struct tu_cmd_buffer *cmd,
+                               struct tu_cs *cs,
+                               const struct tu_image_view *src,
+                               const struct tu_image_view *dst,
+                               uint32_t layer_mask,
+                               uint32_t layers,
+                               bool per_layer_rect,
+                               const VkRect2D *rect)
+{
+   const struct vk_format_ycbcr_info *ycbcr_info =
+      vk_format_get_ycbcr_info(dst->vk.format);
+   assert(ycbcr_info);
+
+   const struct blit_ops *ops = &r3d_ops<CHIP>;
+   enum pipe_format src_format = vk_format_to_pipe_format(src->vk.format);
+
+   const VkImageAspectFlags plane_aspects[] = {
+      VK_IMAGE_ASPECT_PLANE_0_BIT,
+      VK_IMAGE_ASPECT_PLANE_1_BIT,
+      VK_IMAGE_ASPECT_PLANE_2_BIT,
+   };
+
+   trace_start_sysmem_resolve(&cmd->rp_trace, cs, cmd, dst->vk.format);
+
+   /* Chroma planes have scaled destination coordinates that can fall outside
+    * a non-zero render_area offset, so open the window scissor during the
+    * multi-planar resolve blit.
+    */
+   tu6_emit_window_scissor<CHIP>(cs, 0, 0, 0x3fff, 0x3fff);
+
+   for (uint8_t p = 0; p < ycbcr_info->n_planes; p++) {
+      const struct vk_format_ycbcr_plane *plane = &ycbcr_info->planes[p];
+      enum pipe_format dst_format = tu6_plane_format(dst->vk.format, p);
+
+      /* P010 plane formats (X6R10 / X6R10X6G10) are texture-only in the
+       * Adreno format table; render as R16 / R16G16 UNORM which shares the
+       * same 10-bit MSB layout for linear P010 planes.
+       */
+      if (dst_format == PIPE_FORMAT_X6R10_UNORM)
+         dst_format = PIPE_FORMAT_R16_UNORM;
+      else if (dst_format == PIPE_FORMAT_X6R10X6G10_UNORM)
+         dst_format = PIPE_FORMAT_R16G16_UNORM;
+
+      const struct fdl_layout *src_layout = &src->image->layout[0];
+      struct fdl_view_args src_args = {};
+      src_args.iova = src->image->iova;
+      src_args.base_miplevel = src->vk.base_mip_level;
+      src_args.level_count = 1;
+      src_args.base_array_layer = src->vk.base_array_layer;
+      src_args.layer_count = src->vk.layer_count;
+      src_args.format = src_format;
+      src_args.type = FDL_VIEW_TYPE_2D;
+
+      VkComponentMapping plane_mapping = {
+         .r = (VkComponentSwizzle) plane->ycbcr_swizzle[0],
+         .g = (VkComponentSwizzle) plane->ycbcr_swizzle[1],
+         .b = (VkComponentSwizzle) plane->ycbcr_swizzle[2],
+         .a = (VkComponentSwizzle) plane->ycbcr_swizzle[3],
+      };
+      vk_component_mapping_to_pipe_swizzle(plane_mapping, src_args.swiz);
+
+      struct fdl6_view src_fdl_view;
+      fdl6_view_init<CHIP>(&src_fdl_view, &src_layout, &src_args, false);
+
+      const struct fdl_layout *dst_layout = &dst->image->layout[p];
+      struct fdl_view_args dst_args = {};
+      dst_args.iova = dst->image->iova;
+      dst_args.base_miplevel = dst->vk.base_mip_level;
+      dst_args.level_count = 1;
+      dst_args.base_array_layer = dst->vk.base_array_layer;
+      dst_args.layer_count = dst->vk.layer_count;
+      dst_args.format = dst_format;
+      dst_args.type = FDL_VIEW_TYPE_2D;
+      dst_args.swiz[0] = PIPE_SWIZZLE_X;
+      dst_args.swiz[1] = PIPE_SWIZZLE_Y;
+      dst_args.swiz[2] = PIPE_SWIZZLE_Z;
+      dst_args.swiz[3] = PIPE_SWIZZLE_W;
+
+      struct fdl6_view dst_fdl_view;
+      fdl6_view_init<CHIP>(&dst_fdl_view, &dst_layout, &dst_args, false);
+
+      ops->setup(cmd, cs, src_format, dst_format,
+                 plane_aspects[p], 0, false, dst_fdl_view.ubwc_enabled,
+                 VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_1_BIT);
+
+      for_each_layer(i, layer_mask, layers) {
+         const VkRect2D *r = per_layer_rect ? &rect[i] : rect;
+         float src_x1 = r->offset.x;
+         float src_y1 = r->offset.y;
+         float src_x2 = r->offset.x + r->extent.width;
+         float src_y2 = r->offset.y + r->extent.height;
+         float dst_x1 = r->offset.x / plane->denominator_scales[0];
+         float dst_y1 = r->offset.y / plane->denominator_scales[1];
+         float dst_x2 = DIV_ROUND_UP(r->offset.x + r->extent.width,
+                                     plane->denominator_scales[0]);
+         float dst_y2 = DIV_ROUND_UP(r->offset.y + r->extent.height,
+                                     plane->denominator_scales[1]);
+         const float coords[] = { dst_x1, dst_y1, src_x1, src_y1,
+                                  dst_x2, dst_y2, src_x2, src_y2 };
+         r3d_coords_raw(cmd, cs, coords);
+         ops->src(cmd, cs, &src_fdl_view, i, VK_FILTER_LINEAR, dst_format);
+         ops->dst(cs, &dst_fdl_view, i, src_format);
+         ops->run(cmd, cs);
+      }
+
+      ops->teardown(cmd, cs);
+   }
+
+   if (!per_layer_rect) {
+      tu6_emit_window_scissor<CHIP>(cs,
+                                    rect->offset.x,
+                                    rect->offset.y,
+                                    rect->offset.x + rect->extent.width - 1,
+                                    rect->offset.y + rect->extent.height - 1);
+   }
+
+   trace_end_sysmem_resolve(&cmd->rp_trace, cs);
+}
+
+template <chip CHIP>
 void
 tu_resolve_sysmem(struct tu_cmd_buffer *cmd,
                   struct tu_cs *cs,
@@ -4196,6 +4318,12 @@ tu_resolve_sysmem(struct tu_cmd_buffer *cmd,
                   bool per_layer_rect,
                   const VkRect2D *rect)
 {
+   if (vk_format_get_ycbcr_info(dst->vk.format)) {
+      resolve_external_format_sysmem<CHIP>(cmd, cs, src, dst, layer_mask,
+                                           layers, per_layer_rect, rect);
+      return;
+   }
+
    assert(src->vk.format == dst->vk.format ||
           (vk_format_is_depth_or_stencil(src->image->vk.format) &&
            vk_format_is_depth_or_stencil(dst->image->vk.format)));

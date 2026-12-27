@@ -121,6 +121,7 @@ struct tu_render_pass_attachment
    bool load;
    bool store;
    bool gmem;
+   bool has_external_format;
    int32_t gmem_offset[TU_GMEM_LAYOUT_COUNT];
    bool will_be_resolved;
    /* for D32S8 separate stencil: */
@@ -164,6 +165,7 @@ struct tu_render_pass
    bool allow_ib2_skipping;
    bool has_layered_fdm;
    bool has_msrtss;
+   bool has_external_format_resolve;
 
    bool warn_fdm_force_disabled;
 

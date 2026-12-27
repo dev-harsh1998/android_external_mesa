@@ -1493,6 +1493,11 @@ use_sysmem_rendering(struct tu_cmd_buffer *cmd,
       return true;
    }
 
+   if (cmd->state.pass->has_external_format_resolve) {
+      cmd->state.rp.gmem_disable_reason = "External format resolve";
+      return true;
+   }
+
    const struct tu_vsc_config *vsc = tu_vsc_config(cmd, cmd->state.tiling);
 
    /* XFB is incompatible with non-hw binning GMEM rendering, see use_hw_binning */

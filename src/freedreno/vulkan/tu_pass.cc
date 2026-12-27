@@ -9,6 +9,7 @@
 
 #include "tu_pass.h"
 
+#include "vk_format.h"
 #include "vk_render_pass.h"
 #include "vk_util.h"
 
@@ -1042,6 +1043,9 @@ tu_subpass_resolve_attachment(struct tu_render_pass *pass, int i, uint32_t dst_a
       dst_att->last_subpass_idx = MAX2(i, dst_att->last_subpass_idx);
 
       dst_att->resolve_views |= subpass->multiview_mask;
+
+      if (dst_att->has_external_format || vk_format_get_ycbcr_info(dst_att->format))
+         pass->has_external_format_resolve = true;
    }
 }
 
@@ -1052,11 +1056,23 @@ tu_init_renderpass_attachment(struct tu_device *device,
                               VkSampleCountFlagBits samples)
 {
    att->format = pAttachment->format;
+   att->has_external_format = false;
+#ifdef VK_USE_PLATFORM_ANDROID_KHR
+   const VkExternalFormatANDROID *ext_format =
+      vk_find_struct_const(pAttachment->pNext, EXTERNAL_FORMAT_ANDROID);
+   if (att->format == VK_FORMAT_UNDEFINED &&
+       ext_format && ext_format->externalFormat != 0) {
+      att->format = (VkFormat) ext_format->externalFormat;
+      att->has_external_format = true;
+   }
+#endif
    att->samples = samples;
    /* for d32s8, cpp is for the depth image, and
     * att->samples will be used as the cpp for the stencil image
     */
-   if (att->format == VK_FORMAT_D32_SFLOAT_S8_UINT)
+   if (att->has_external_format || vk_format_get_ycbcr_info(att->format))
+      att->cpp = 0;
+   else if (att->format == VK_FORMAT_D32_SFLOAT_S8_UINT)
       att->cpp = 4 * samples;
    else
       att->cpp = vk_format_get_blocksize(att->format) * samples;
@@ -1438,10 +1454,14 @@ tu_setup_dynamic_attachment(struct tu_render_pass_attachment *att,
    /* for d32s8, cpp is for the depth image, and
     * att->samples will be used as the cpp for the stencil image
     */
-   if (att->format == VK_FORMAT_D32_SFLOAT_S8_UINT)
+   if (vk_format_get_ycbcr_info(att->format)) {
+      att->has_external_format = true;
+      att->cpp = 0;
+   } else if (att->format == VK_FORMAT_D32_SFLOAT_S8_UINT) {
       att->cpp = 4 * att->samples;
-   else
+   } else {
       att->cpp = vk_format_get_blocksize(att->format) * att->samples;
+   }
 }
 
 void
@@ -1600,6 +1620,10 @@ tu_setup_dynamic_render_pass(struct tu_cmd_buffer *cmd_buffer,
                att->will_be_resolved = true;
                resolve_att->resolve_views = info->viewMask;
                resolve_att->used_views = 0;
+               if (att_info->resolveMode ==
+                      VK_RESOLVE_MODE_EXTERNAL_FORMAT_DOWNSAMPLE_BIT_ANDROID ||
+                   resolve_att->has_external_format)
+                  pass->has_external_format_resolve = true;
                if (pass->subpass_count > 1) {
                   resolve_subpass->color_attachments[i].attachment =
                      VK_ATTACHMENT_UNUSED;
