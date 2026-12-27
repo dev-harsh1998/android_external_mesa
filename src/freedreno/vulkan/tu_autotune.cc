@@ -1634,7 +1634,7 @@ tu_autotune::process_batch_preempt_data(rp_entry_batch &batch)
 struct tu_cs *
 tu_autotune::on_submit(struct tu_cmd_buffer **cmd_buffers, uint32_t cmd_buffer_count)
 {
-   if (!active_config.load().has_metrics() && active_batches.empty() && rp_histories.empty())
+   if (!active_config.load().has_metrics() && active_batches.empty() && (!rp_histories || rp_histories->empty()))
       return nullptr;
 
    /* This call occurs regularly and we are single-threaded here, so we use this opportunity to process any available

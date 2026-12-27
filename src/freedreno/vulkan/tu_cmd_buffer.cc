@@ -1494,7 +1494,7 @@ use_sysmem_rendering(struct tu_cmd_buffer *cmd,
    }
 
    if (cmd->state.pass->has_external_format_resolve) {
-      cmd->state.rp.gmem_disable_reason = "External format resolve";
+      cmd->state.rp.force_render_mode_reason = "External format resolve";
       return true;
    }
 
