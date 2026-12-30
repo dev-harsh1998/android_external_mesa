@@ -524,12 +524,54 @@ format_list_ubwc_possible(struct tu_device *dev,
 }
 
 template <chip CHIP>
+static uint32_t
+tu_p010_max_pitch(uint32_t plane)
+{
+   if (CHIP >= A8XX && plane == 1)
+      return pkt_field_get(A8XX_TEX_MEMOBJ_9_UV_PITCH, UINT32_MAX) << 6;
+   if (CHIP >= A7XX)
+      return pkt_field_get(A7XX_TPL1_A2D_SRC_TEXTURE_PITCH_PITCH, UINT32_MAX);
+   return pkt_field_get(A6XX_TPL1_A2D_SRC_TEXTURE_PITCH_PITCH, UINT32_MAX) << 6;
+}
+
+static bool
+tu_p010_planes_overlap(const struct tu_image *image)
+{
+   const struct fdl_layout *y = &image->layout[0];
+   const struct fdl_layout *uv = &image->layout[1];
+   const uint32_t layers = image->vk.array_layers;
+   uint32_t i = 0, j = 0;
+   while (i < layers && j < layers) {
+      const uint64_t y_start = fdl_surface_offset(y, 0, i);
+      const uint64_t uv_start = fdl_surface_offset(uv, 0, j);
+      if (y_start + y->slices[0].size0 <= uv_start)
+         i++;
+      else if (uv_start + uv->slices[0].size0 <= y_start)
+         j++;
+      else
+         return true;
+   }
+   return false;
+}
+
+template <chip CHIP>
 VkResult
 tu_image_init(struct tu_device *device, struct tu_image *image,
               const VkImageCreateInfo *pCreateInfo, uint64_t modifier,
-              const VkSubresourceLayout *plane_layouts,
+              const VkImageDrmFormatModifierExplicitCreateInfoEXT *explicit_info,
               enum tu_image_id_mode id_mode)
 {
+   const uint32_t plane_count = tu6_plane_count(image->vk.format);
+   const VkSubresourceLayout *plane_layouts = NULL;
+   if (explicit_info) {
+      if (explicit_info->drmFormatModifierPlaneCount != plane_count ||
+          !explicit_info->pPlaneLayouts)
+         return vk_error(device, VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT);
+
+      modifier = explicit_info->drmFormatModifier;
+      plane_layouts = explicit_info->pPlaneLayouts;
+   }
+
    switch (id_mode) {
    case TU_IMAGE_ID_ASSIGN:
       image->id = p_atomic_inc_return(&device->next_image_id);
@@ -747,7 +789,6 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
    assert(!(image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT) ||
           tile_mode == TILE6_3);
 
-   uint32_t plane_count = tu6_plane_count(image->vk.format);
 relayout_planes:
    image->total_size = 0;
    memset(image->layout, 0, sizeof(image->layout));
@@ -783,8 +824,11 @@ relayout_planes:
          if (imported.offset > UINT32_MAX || imported.rowPitch > UINT32_MAX ||
              imported.rowPitch < uint64_t(util_format_get_stride(format, width0)) * image->vk.samples)
             return VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT;
+         if (tu_is_p010_format(image->vk.format) &&
+             imported.rowPitch > tu_p010_max_pitch<CHIP>(i))
+            return VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT;
          if (tile_mode == TILE6_LINEAR) {
-            const uint32_t rows = align(util_format_get_nblocksy(format, height0), 4);
+            const uint32_t rows = util_format_get_nblocksy(format, height0);
             if ((imported.offset & 63) || imported.rowPitch * rows > UINT32_MAX - imported.offset)
                return VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT;
          }
@@ -849,6 +893,10 @@ relayout_planes:
 
       image->total_size = MAX2(image->total_size, layout->size);
    }
+
+   if (plane_layouts && plane_count == 2 && tu_is_p010_format(image->vk.format) &&
+       tu_p010_planes_overlap(image))
+      return vk_error(device, VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT);
 
    /* Multi-planar YUV views read one TILE_MODE and one FLAG bit from plane 0
     * across all planes; if any plane fell back to linear or non-UBWC, align all
@@ -943,28 +991,20 @@ tu_android_get_wsi_memory(struct tu_device *dev,
    /* Inject ANB into the deferred pNext chain to leverage the existing common
     * Android helper vk_android_get_anb_layout.
     */
+   VkImageCreateInfo create_info = *img->vk.android_deferred_create_info;
    VkNativeBufferANDROID local_anb = *anb;
-   local_anb.pNext = img->vk.android_deferred_create_info->pNext;
-   img->vk.android_deferred_create_info->pNext = &local_anb;
+   local_anb.pNext = create_info.pNext;
+   create_info.pNext = &local_anb;
 
    VkImageDrmFormatModifierExplicitCreateInfoEXT eci;
    VkSubresourceLayout a_plane_layouts[TU_MAX_PLANE_COUNT];
-   result = vk_android_get_anb_layout(img->vk.android_deferred_create_info,
-                                      &eci, a_plane_layouts,
+   result = vk_android_get_anb_layout(&create_info, &eci, a_plane_layouts,
                                       TU_MAX_PLANE_COUNT);
    if (result != VK_SUCCESS)
       return result;
 
-   VkExternalMemoryImageCreateInfo external_info = {
-      .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
-      .pNext = img->vk.android_deferred_create_info->pNext,
-      .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
-   };
-   img->vk.android_deferred_create_info->pNext = &external_info;
-
    result = TU_CALLX(dev, tu_image_init)(
-      dev, img, img->vk.android_deferred_create_info,
-      eci.drmFormatModifier, a_plane_layouts, TU_IMAGE_ID_ASSIGN);
+      dev, img, &create_info, DRM_FORMAT_MOD_INVALID, &eci, TU_IMAGE_ID_ASSIGN);
    if (result != VK_SUCCESS)
       return result;
 
@@ -986,7 +1026,7 @@ tu_CreateImage(VkDevice _device,
                VkImage *pImage)
 {
    uint64_t modifier = DRM_FORMAT_MOD_INVALID;
-   const VkSubresourceLayout *plane_layouts = NULL;
+   const VkImageDrmFormatModifierExplicitCreateInfoEXT *drm_explicit_info = NULL;
    VkResult result;
 
    VK_FROM_HANDLE(tu_device, device, _device);
@@ -1019,7 +1059,7 @@ tu_CreateImage(VkDevice _device,
       const VkImageDrmFormatModifierListCreateInfoEXT *mod_info =
          vk_find_struct_const(pCreateInfo->pNext,
                               IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT);
-      const VkImageDrmFormatModifierExplicitCreateInfoEXT *drm_explicit_info =
+      drm_explicit_info =
          vk_find_struct_const(pCreateInfo->pNext,
                               IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT);
 
@@ -1049,12 +1089,12 @@ tu_CreateImage(VkDevice _device,
             goto fail;
          }
       } else {
-         modifier = drm_explicit_info->drmFormatModifier;
-         assert(modifier == DRM_FORMAT_MOD_LINEAR ||
-                modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED);
-         assert(modifier != DRM_FORMAT_MOD_QCOM_COMPRESSED ||
-                !compression_disabled);
-         plane_layouts = drm_explicit_info->pPlaneLayouts;
+         const uint64_t candidate = drm_explicit_info->drmFormatModifier;
+         if (candidate != DRM_FORMAT_MOD_LINEAR &&
+             (candidate != DRM_FORMAT_MOD_QCOM_COMPRESSED || compression_disabled)) {
+            result = VK_ERROR_FORMAT_NOT_SUPPORTED;
+            goto fail;
+         }
       }
    } else {
       const struct wsi_image_create_info *wsi_info =
@@ -1072,12 +1112,11 @@ tu_CreateImage(VkDevice _device,
       if (result != VK_SUCCESS)
          goto fail;
 
-      plane_layouts = a_plane_layouts;
-      modifier = eci.drmFormatModifier;
+      drm_explicit_info = &eci;
    }
 
    result = TU_CALLX(device, tu_image_init)(device, image, pCreateInfo,
-                                             modifier, plane_layouts,
+                                             modifier, drm_explicit_info,
                                              TU_IMAGE_ID_ASSIGN);
    if (result != VK_SUCCESS)
       goto fail;

@@ -45,6 +45,7 @@
 #include "tu_cs.h"
 #include "tu_descriptor_set.h"
 #include "tu_dynamic_rendering.h"
+#include "tu_formats.h"
 #include "tu_image.h"
 #include "tu_pass.h"
 #include "tu_query_pool.h"
@@ -3849,7 +3850,8 @@ tu_AllocateMemory(VkDevice _device,
 
    if (result == VK_SUCCESS && !mem->lazy) {
       result = tu_add_to_heap(device, mem->bo);
-      mem->iova = mem->bo->iova;
+      if (result == VK_SUCCESS)
+         mem->iova = mem->bo->iova;
    }
 
    if (result != VK_SUCCESS) {
@@ -3873,27 +3875,21 @@ tu_AllocateMemory(VkDevice _device,
       VkSubresourceLayout a_plane_layouts[TU_MAX_PLANE_COUNT];
       result = vk_android_get_ahb_layout(mem->vk.ahardware_buffer, &eci,
                                          a_plane_layouts, TU_MAX_PLANE_COUNT);
-      if (result != VK_SUCCESS) {
-         vk_device_memory_destroy(&device->vk, pAllocator, &mem->vk);
-         return result;
+      if (result == VK_SUCCESS) {
+         assert(mem->image->vk.android_deferred_create_info);
+         result = TU_CALLX(device, tu_image_init)(
+            device, mem->image, mem->image->vk.android_deferred_create_info,
+            DRM_FORMAT_MOD_INVALID, &eci, TU_IMAGE_ID_ASSIGN);
       }
 
-      assert(mem->image->vk.android_deferred_create_info);
+      if (result == VK_SUCCESS && tu_is_p010_format(mem->image->vk.format) &&
+          mem->image->total_size > mem->bo->size)
+         result = vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
 
-      __vk_append_struct(mem->image->vk.android_deferred_create_info, &eci);
-
-      VkExternalMemoryImageCreateInfo external_info = {
-         .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
-         .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
-      };
-      __vk_append_struct(mem->image->vk.android_deferred_create_info,
-                         &external_info);
-
-      result = TU_CALLX(device, tu_image_init)(
-         device, mem->image, mem->image->vk.android_deferred_create_info,
-         eci.drmFormatModifier, a_plane_layouts, TU_IMAGE_ID_ASSIGN);
       if (result != VK_SUCCESS) {
+         _tu_destroy_memory(device, mem);
          vk_device_memory_destroy(&device->vk, pAllocator, &mem->vk);
+         tu_memory_emit_report(device, NULL, pAllocateInfo, result);
          return result;
       }
    }

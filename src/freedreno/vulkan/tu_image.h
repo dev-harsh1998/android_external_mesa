@@ -74,7 +74,7 @@ template <chip CHIP>
 VkResult
 tu_image_init(struct tu_device *device, struct tu_image *image,
               const VkImageCreateInfo *pCreateInfo, uint64_t modifier,
-              const VkSubresourceLayout *plane_layouts,
+              const VkImageDrmFormatModifierExplicitCreateInfoEXT *explicit_info,
               enum tu_image_id_mode id_mode);
 
 struct tu_image_view
